@@ -561,20 +561,23 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return *spk && *mic ? ESP_OK : ESP_FAIL;
 }
 
-/* BtnB reports real held edges. The AXP192 reports completed short/long
- * presses instead: a short press is an aux click, and a long press requests
- * shutdown directly, before the PMU's ~4 s hardware cut.
+/* BtnB reports real held edges, and PWR is the aux key. The AXP192 reports
+ * completed short/long presses instead: a short press is an aux click, and a
+ * long press requests shutdown directly, before the PMU's ~4 s hardware cut.
+ * The AXP2101 latches PWR's press and release edges, which are the aux key's
+ * press and release.
  *
  * Where each press was last seen up (muse_input_press_seen_up), as the
  * pairing prompt's showing read before a read: BtnB at its last read out of
- * the zone. A click is reported only at its release, and PEK has no level to
- * read, so the press behind it may be seconds old: it began after the key's
- * last event (a click or a long press) ended, and that event latched after
- * the read before its report. So the first PEK click after a prompt is on
- * show never confirms it (its press may have begun before), and the next one
- * does: from a dark screen that's three clicks (the one that wakes it, one
- * that confirms nothing, the confirm). With no key event since boot, no
- * showing counts for a click. */
+ * the zone; the AXP2101's PWR at the PMU read before the one that latched its
+ * press edge (muse_pmu_poll_key). The AXP192's click is reported only at its
+ * release, and PEK has no level to read, so the press behind it may be seconds
+ * old: it began after the key's last event (a click or a long press) ended,
+ * and that event latched after the read before its report. So the first PEK
+ * click after a prompt is on show never confirms it (its press may have begun
+ * before), and the next one does: from a dark screen that's three clicks (the
+ * one that wakes it, one that confirms nothing, the confirm). With no key
+ * event since boot, no showing counts for a click. */
 static unsigned poll_buttons(void)
 {
     static uint32_t btnb_up_seq;
@@ -599,19 +602,19 @@ static unsigned poll_buttons(void)
     }
     out = muse_input_press_seen_for(out);   /* BtnB's press counts from BtnB's evidence, PWR's from its own */
 #if CONFIG_BSP_PMU_AXP2101
-    /* The AXP2101 latches the key's press and release edges as well as its
-     * click and long press, so the press behind a click is known to have
-     * begun after the previous read (muse_pmu_poll_key tells the input task
-     * so): none of the AXP192's wait for a second click. Its long-press time
-     * is 1 s, well under the hold that cuts the power. */
+    /* PWR's press and release edges, as the other AXP2101 boards with PWR as
+     * aux read them: the press in the poll whose read latched it, counted from
+     * the read before (muse_pmu_poll_key tells the input task so). The latched
+     * click and long press aren't used: a click is reported only at its
+     * release, so it can't say when its press began, and a hold through boot,
+     * whose press edge muse_pmu_init() cleared, latches them later too.
+     * Holding PWR powers off through the input task's aux hold (1.5 s), before
+     * the 4 s hardware cut the BSP's display init sets. */
     static unsigned key_tick;
     if (muse_pmu_key_due(&key_tick, PMU_KEY_EVERY)) {
         unsigned key = muse_pmu_poll_key();
-        if (key & MUSE_PMU_KEY_LONG) {
-            muse_input_request_power_off();
-        } else if (key & MUSE_PMU_KEY_CLICK) {
-            out |= muse_input_press_seen_for(MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE);
-        }
+        out |= muse_input_press_seen_for((key & MUSE_PMU_KEY_PRESS ? MUSE_BTN_AUX_PRESS : 0) |
+                                         (key & MUSE_PMU_KEY_RELEASE ? MUSE_BTN_AUX_RELEASE : 0));
     }
     return out;
 #else
