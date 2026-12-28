@@ -15,7 +15,7 @@
  */
 
 /*
- * M5Stack Core2 v1.0: ESP32-D0WDQ6-V3 (classic ESP32, 16 MB flash, 8 MB quad
+ * M5Stack Core2 v1.0 (v1.1 below): ESP32-D0WDQ6-V3 (classic ESP32, 16 MB flash, 8 MB quad
  * PSRAM), 2.0" 320x240 ILI9342C SPI LCD (driven by Espressif's ili9341
  * driver), FT6336U capacitive touch, SPM1423 PDM mic, NS4168 I2S speaker amp,
  * AXP192 PMU, CP2104 or CH9102F USB-UART bridge. Push-to-talk is the middle
@@ -33,15 +33,24 @@
  * port clocks, so one direction is configured at a time. Push-to-talk is
  * half-duplex anyway (record, then play).
  *
- * Core2 v1.1 units use the AXP2101 PMU and are not supported: the PEK,
- * battery, backlight and shutdown code below is specific to the AXP192.
+ * Core2 v1.1 (AXP2101 PMU, plus an INA3221 current meter this port doesn't
+ * use) is the same board otherwise: the LCD, touch, PDM mic and I2S speaker
+ * amp are the same parts on the same pins (M5Stack's v1.1 spec table,
+ * M5Unified's single Core2 entry). Only the PMU differs, and the PMU is
+ * chosen at build time by the BSP's choice (CONFIG_BSP_PMU_AXP192 for the
+ * core2 profile, CONFIG_BSP_PMU_AXP2101 for core2-v11). Both PMUs answer at
+ * I2C 0x34, so the v1.1 build reads the chip ID first and refuses to run on a
+ * v1.0: it would drive the wrong registers. The v1.0 build is unchanged. The AXP2101
+ * path uses the PMU helper the CoreS3 uses (muse_pmu.h) for the PWR key, the
+ * battery and the shutdown, the BSP for the LCD, backlight and speaker rails,
+ * and M5Unified's Core2 v1.1 setup for the few registers the BSP leaves out.
  */
 #include <math.h>
 
 #include "sdkconfig.h"
 
-#if !CONFIG_BSP_PMU_AXP192
-#error "The Muse Core2 port requires the Core2 v1.0 AXP192 PMU"
+#if !CONFIG_BSP_PMU_AXP192 && !CONFIG_BSP_PMU_AXP2101
+#error "The Muse Core2 port needs the PMU the board has: AXP192 (v1.0) or AXP2101 (v1.1)"
 #endif
 
 #include "bsp/esp-bsp.h"
@@ -61,6 +70,9 @@
 #include "muse_input.h"
 #include "muse_lcd_touch_read.h"
 #include "muse_mem.h"
+#if CONFIG_BSP_PMU_AXP2101
+#include "muse_pmu.h"
+#endif
 #include "muse_state.h"
 
 static const char *TAG = "board";
@@ -74,6 +86,11 @@ static const char *TAG = "board";
  * one that fails gives up this soon, so BtnB, read at each poll, and the touch panel on the same bus aren't left
  * unread long enough to miss a tap. */
 #define AXP_TIMEOUT_MS 20
+#if CONFIG_BSP_PMU_AXP2101
+#define AXP_ID_REG 0x03        /* chip ID */
+#define AXP_ID 0x4A            /* the AXP2101's, as M5Unified's AXP2101_Class::begin() checks it */
+#define PMU_KEY_EVERY 2        /* read the PMU's key latch every 20 ms, as the CoreS3 does */
+#endif
 
 #define MIC_CLK GPIO_NUM_0
 #define MIC_DATA GPIO_NUM_34
@@ -105,6 +122,60 @@ static esp_err_t axp_write_masked(uint8_t reg, uint8_t mask, uint8_t value)
     return i2c_master_transmit(s_axp, out, sizeof(out), 1000);
 }
 
+#if CONFIG_BSP_PMU_AXP2101
+/*
+ * Both generations of the board answer at 0x34, and register 0x03 tells the
+ * PMUs apart: this firmware, built for the AXP2101, would write the wrong
+ * registers (rails, backlight, shutdown) on a v1.0. Three tries, as M5Unified
+ * does, so one NACK doesn't read as the wrong chip. Nothing is written before
+ * this. (The v1.0 build is as it was before the v1.1 port, and has no check.)
+ */
+static esp_err_t pmu_identity_check(void)
+{
+    uint8_t id = 0;
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 3 && err != ESP_OK; i++) {
+        err = axp_read(AXP_ID_REG, &id, 1);
+        if (err != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
+    ESP_RETURN_ON_ERROR(err, TAG, "PMU chip ID read");
+    if (id != AXP_ID) {
+        ESP_LOGE(TAG, "PMU chip ID is 0x%02x, this firmware is for the Core2 v1.1's AXP2101 (0x%02x): "
+                 "flash the core2 profile on a v1.0 (the board's back sticker or PCB says which)", id, AXP_ID);
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return ESP_OK;
+}
+
+/*
+ * M5Unified's Core2 v1.1 PMU setup, for the registers the BSP leaves out (the
+ * BSP sets the key times, off-discharge, BATFET and charge LED itself;
+ * muse_pmu_init() the battery reading, the key interrupts and the 10 s hold):
+ *  - 0x23: a DCDC dipping under 85% (inrush on a weak USB supply) makes the
+ *    AXP2101 power itself off until the key is pressed; let the ESP32 brown
+ *    out and restart instead.
+ *  - 0x64: the charge voltage, 4.2 V (code 3): its power-on value may be a
+ *    reserved one.
+ *  - 0x50: the TS pin as an external input: there is no battery thermistor on
+ *    it, and read as one it can keep the charger from ever starting.
+ * A write that fails is only logged: the board runs, it just may not charge as
+ * it should.
+ */
+static void pmu_setup_axp2101(void)
+{
+    if (axp_write_masked(0x23, 0x1F, 0x00) != ESP_OK) {
+        ESP_LOGW(TAG, "PMU: DCDC under-voltage power-off not disabled");
+    }
+    if (axp_write_masked(0x64, 0x07, 0x03) != ESP_OK) {
+        ESP_LOGW(TAG, "PMU: charge voltage not set");
+    }
+    if (axp_write_masked(0x50, 0x10, 0x10) != ESP_OK) {
+        ESP_LOGW(TAG, "PMU: TS pin not set to external input");
+    }
+}
+#else
 /*
  * PEK key events, not the physical held state. The bits latch,
  * so a nonzero read is written back to clear it, as M5Unified's AXP192 driver
@@ -125,6 +196,7 @@ static int pek_read(void)
     }
     return val;
 }
+#endif
 
 /*
  * M5's BtnB: the middle third of the bottom touch strip. Reads the FT6336
@@ -179,6 +251,13 @@ static esp_err_t init(void)
     };
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(bsp_i2c_get_handle(), &tp_cfg, &s_tp), TAG,
                         "touch init");
+#if CONFIG_BSP_PMU_AXP2101
+    ESP_RETURN_ON_ERROR(pmu_identity_check(), TAG, "wrong PMU for this firmware");
+    /* The key's interrupt latches, the battery reading and the hold-off: the
+     * helper the CoreS3 uses. Its key events are polled, no pin is read. */
+    ESP_RETURN_ON_ERROR(muse_pmu_init(bsp_i2c_get_handle(), true), TAG, "pmu init");
+    pmu_setup_axp2101();
+#else
     /* Battery ADC on: the BSP's display init does this too, but power reads
      * must work even if the display never starts. */
     const uint8_t adc_on[2] = { 0x82, 0xff };
@@ -188,6 +267,7 @@ static esp_err_t init(void)
      * by the power-on press; an event bit cannot tell us whether PWR is held. */
     ESP_RETURN_ON_ERROR(axp_write_masked(0x42, 0x03, 0x03), TAG, "axp pek enable");
     ESP_RETURN_ON_ERROR(pek_read() < 0 ? ESP_FAIL : ESP_OK, TAG, "axp pek clear");
+#endif
     /* A finger resting on the screen through boot counts as already down too.
      * The touch controller may still be unpowered here; a failed read just
      * leaves the talk state clear for the first poll to set. */
@@ -280,6 +360,13 @@ static bool display_lock(int timeout_ms)
 
 static void set_brightness(int pct)
 {
+#if CONFIG_BSP_PMU_AXP2101
+    /* The BSP clamps pct, cuts the backlight rail (BLDO1) at 0 and turns it
+     * back on above, and sets its voltage for the level. */
+    if (bsp_display_brightness_set(pct) != ESP_OK) {
+        ESP_LOGW(TAG, "backlight set failed");
+    }
+#else
     if (pct <= 0) {
         /* The BSP only turns the backlight rail down, never off: cut DCDC3
          * (the backlight rail; LCD logic is LDO2) explicitly. */
@@ -291,6 +378,7 @@ static void set_brightness(int pct)
     if (bsp_display_brightness_set(pct) != ESP_OK) {
         ESP_LOGW(TAG, "backlight set failed");
     }
+#endif
 }
 
 /*
@@ -489,7 +577,10 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
  * showing counts for a click. */
 static unsigned poll_buttons(void)
 {
-    static uint32_t btnb_up_seq, pek_read_seq, click_up_seq;
+    static uint32_t btnb_up_seq;
+#if !CONFIG_BSP_PMU_AXP2101
+    static uint32_t pek_read_seq, click_up_seq;
+#endif
     uint32_t seq = muse_link_prompt_seq();
     unsigned out = 0;
     int zone = tp_zone();
@@ -507,6 +598,23 @@ static unsigned poll_buttons(void)
         s_talk_pressed = pressed;
     }
     out = muse_input_press_seen_for(out);   /* BtnB's press counts from BtnB's evidence, PWR's from its own */
+#if CONFIG_BSP_PMU_AXP2101
+    /* The AXP2101 latches the key's press and release edges as well as its
+     * click and long press, so the press behind a click is known to have
+     * begun after the previous read (muse_pmu_poll_key tells the input task
+     * so): none of the AXP192's wait for a second click. Its long-press time
+     * is 1 s, well under the hold that cuts the power. */
+    static unsigned key_tick;
+    if (muse_pmu_key_due(&key_tick, PMU_KEY_EVERY)) {
+        unsigned key = muse_pmu_poll_key();
+        if (key & MUSE_PMU_KEY_LONG) {
+            muse_input_request_power_off();
+        } else if (key & MUSE_PMU_KEY_CLICK) {
+            out |= muse_input_press_seen_for(MUSE_BTN_AUX_PRESS | MUSE_BTN_AUX_RELEASE);
+        }
+    }
+    return out;
+#else
     int pek = pek_read();
     if (pek >= 0) {
         if (pek & 0x01) {
@@ -521,8 +629,10 @@ static unsigned poll_buttons(void)
         pek_read_seq = seq;
     }
     return out;
+#endif
 }
 
+#if !CONFIG_BSP_PMU_AXP2101   /* the AXP2101's is muse_pmu_read_power */
 /* Battery voltage (12-bit ADC, 1.1 mV steps), charger and USB state. */
 static esp_err_t read_power(muse_power_t *out)
 {
@@ -548,24 +658,47 @@ static esp_err_t read_power(muse_power_t *out)
     out->battery_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
     return ESP_OK;
 }
+#endif
 
 /*
- * Screen dark, then the AXP192 cuts every rail; PWR turns the board back on.
- * The PEK event register has no physical held state to wait on.
+ * Screen dark, then the PMU cuts every rail; PWR turns the board back on.
+ * The AXP192's PEK event register has no physical held state to wait on.
+ * Returns only on failure, as the AXP192's does after its shutdown bit.
  */
 static esp_err_t power_off(void)
 {
     set_brightness(0);
+#if CONFIG_BSP_PMU_AXP2101
+    ESP_RETURN_ON_ERROR(muse_pmu_power_off(), TAG, "pmu shutdown");
+#else
     ESP_RETURN_ON_ERROR(axp_write_masked(0x32, 0x80, 0x80), TAG, "axp shutdown");
+#endif
     return ESP_FAIL;
 }
 
-/* SAFE mode (muse_board_t.safe_display_off): the backlight rail off on the AXP192. */
+/* SAFE mode (muse_board_t.safe_display_off): the backlight rail off (the AXP192's DCDC3, the AXP2101's BLDO1). */
 static void safe_display_off(void)
 {
     if (bsp_i2c_init() != ESP_OK) {
         return;
     }
+#if CONFIG_BSP_PMU_AXP2101
+    /* SAFE mode runs this before init(), so a v1.0 given this firmware gets here too: check the chip first and
+     * write nothing to the wrong one. */
+    if (!s_axp) {
+        const i2c_device_config_t axp_cfg = {
+            .device_address = AXP_ADDR,
+            .scl_speed_hz = 400000,
+        };
+        if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &axp_cfg, &s_axp) != ESP_OK) {
+            return;
+        }
+    }
+    if (pmu_identity_check() != ESP_OK) {
+        return;
+    }
+    bsp_display_backlight_off();   /* the BSP's PMU handle comes with its I2C bus */
+#else
     if (!s_axp) {
         const i2c_device_config_t axp_cfg = {
             .device_address = AXP_ADDR,
@@ -576,10 +709,15 @@ static void safe_display_off(void)
         }
     }
     axp_write_masked(0x12, 0x02, 0x00);   /* DCDC3, the backlight rail, off (LCD logic is LDO2) */
+#endif
 }
 
 static const muse_board_t s_board = {
+#if CONFIG_BSP_PMU_AXP2101
+    .name = "M5Stack Core2 v1.1",
+#else
     .name = "M5Stack Core2",
+#endif
     .width = BSP_LCD_H_RES,
     .height = BSP_LCD_V_RES,
     .round = false,
@@ -600,8 +738,13 @@ static const muse_board_t s_board = {
     .mic_slot = 0,              /* M5Unified's slot: the ESP32 stores each pair swapped */
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,
+#if CONFIG_BSP_PMU_AXP2101
+    .read_power = muse_pmu_read_power,
+    .charged = MUSE_CHARGED_DONE,      /* the AXP2101's charge-done state */
+#else
     .read_power = read_power,
     .charged = MUSE_CHARGED_PERCENT,   /* percent fallback: the AXP192 can't tell charge done from not charging */
+#endif
     .power_off = power_off,
 };
 

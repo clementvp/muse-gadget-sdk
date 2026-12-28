@@ -123,6 +123,7 @@ before adding a feature to one.
 | VIEWE SmartRing-Plus | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus` | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2` | manual |
 | M5Stack Core2 (v1.0) | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2` | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.1) | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2-v11` | `tools/muse/board.sh build core2-v11` |
 | FoloToy AI Passport (experimental) | `esp32c3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport` | `tools/muse/board.sh build ai-passport` |
 | Deotaland RoRoLee | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-deotaland-rorolee` | `tools/muse/board.sh build rorolee` |
 | Waveshare ESP32-S3-Touch-LCD-3.5 | `esp32s3` | `devices/sdkconfig.waveshare-s3-lcd-35` | `tools/board.sh waveshare-s3-lcd-35` |
@@ -225,7 +226,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|core2-v11|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -1799,7 +1800,7 @@ its constants.
   display whose writes keep failing, or that fails to start, leaves that
   unit unable to confirm a setup, or an update over Bluetooth, by its button
   (a known limit). Showing counts skip 0 and can't wrap
-  in a device's life. The Core2's power key reports only a finished click
+  in a device's life. The Core2 v1.0's power key reports only a finished click
   and has no level to read, so the first click after the prompt is on show
   never confirms it and the next one does: from a dark screen that's three
   clicks (the one that wakes it, one that confirms nothing, the confirm);
@@ -4322,14 +4323,14 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   setting, and only unplug clears it; a failed read
   keeps it but holds nothing until a good reading shows USB still in, which
   holds again at once; a restart starts over): the AXP2101's REG01[2:0] == 4 (Waveshare C6 1.8 and 2.06, S3 1.75C
-  and 1.75, S3 2.16, M5Stack CoreS3), the charger's status pin through the
+  and 1.75, S3 2.16, M5Stack CoreS3 and Core2 v1.1), the charger's status pin through the
   M5PM1 (StopWatch: the LGS4056's CHG_STAT released with USB and a cell;
   StickS3: its CHRG), the SenseCAP Watcher's STDBY, and on the ESP-Mosaico
   and reTerminal Sticky, whose chargers have no line to the SoC, the
   BQ27220's FC bit (its detection of the charger's termination by taper
   current). **These chargers have no done signal the
   firmware can read, so they keep the battery-% rule** (`MUSE_CHARGED_PERCENT`:
-  charged at 90 %, no longer below 85 %, no latch): the **M5Stack Core2**
+  charged at 90 %, no longer below 85 %, no latch): the **M5Stack Core2 v1.0**
   (the AXP192's charging bit can't tell done from not charging), the **AIPI
   Lite** (its charge line can't tell done from unplugged), the **VN ESP32-S3
   1.83-inch NV3023** (its line only says charging), the **Freenove
