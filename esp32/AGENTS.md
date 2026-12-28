@@ -1804,7 +1804,8 @@ its constants.
   and has no level to read, so the first click after the prompt is on show
   never confirms it and the next one does: from a dark screen that's three
   clicks (the one that wakes it, one that confirms nothing, the confirm);
-  its touch buttons and the Confirm disc take one press. A
+  its touch buttons and the Confirm disc take one press, as does the
+  v1.1's power key, whose press and release the AXP2101 latches. A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a
   release build a scripted or bench touch on the Confirm control never does,

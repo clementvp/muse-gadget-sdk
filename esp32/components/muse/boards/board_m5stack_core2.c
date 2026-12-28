@@ -20,8 +20,9 @@
  * driver), FT6336U capacitive touch, SPM1423 PDM mic, NS4168 I2S speaker amp,
  * AXP192 PMU, CP2104 or CH9102F USB-UART bridge. Push-to-talk is the middle
  * bottom touch zone (M5's BtnB): holding PWR would cut the power in hardware
- * past ~4 s, so PWR is the aux button instead (tap sleeps, the PMU long-press
- * event requests a clean shutdown) and RST resets the chip. Pins, AXP rail setup
+ * past ~4 s, so PWR is the aux button instead (tap sleeps; a hold requests a
+ * clean shutdown first: the AXP192's long-press event, the input task's aux
+ * hold on the v1.1) and RST resets the chip. Pins, AXP rail setup
  * and the display/touch init come from Espressif's BSP; AXP192 register use
  * (PEK key, battery, shutdown), the mic pins and the touch-button geometry
  * from M5Unified; the panel, touch and audio wiring cross-checked against
@@ -82,7 +83,7 @@ static const char *TAG = "board";
 #define AXP_ADDR 0x34
 #define AXP_PEK_STATUS 0x46    /* bit 1: short press, bit 0: long press; write to clear */
 #define AXP_BATT_MV_LSB 1.1f   /* 12-bit battery ADC: 1.1 mV per step */
-/* AXP192 reads (and the key's clear) on the input task's every poll: a working one takes well under a millisecond, and
+/* PMU reads (and the key's clear) on the input task's polls: a working one takes well under a millisecond, and
  * one that fails gives up this soon, so BtnB, read at each poll, and the touch panel on the same bus aren't left
  * unread long enough to miss a tap. */
 #define AXP_TIMEOUT_MS 20
@@ -113,7 +114,7 @@ static esp_err_t axp_read(uint8_t reg, uint8_t *buf, size_t len)
     return i2c_master_transmit_receive(s_axp, &reg, 1, buf, len, AXP_TIMEOUT_MS);
 }
 
-/* Read-modify-write one AXP192 register, setting the mask bits to value. */
+/* Read-modify-write one PMU register, setting the mask bits to value. */
 static esp_err_t axp_write_masked(uint8_t reg, uint8_t mask, uint8_t value)
 {
     uint8_t cur;
@@ -151,8 +152,9 @@ static esp_err_t pmu_identity_check(void)
 
 /*
  * M5Unified's Core2 v1.1 PMU setup, for the registers the BSP leaves out (the
- * BSP sets the key times, off-discharge, BATFET and charge LED itself;
- * muse_pmu_init() the battery reading, the key interrupts and the 10 s hold):
+ * BSP's display init sets the key times, a 1 s long press and a 4 s hardware
+ * cut over muse_pmu_init()'s 10 s, and off-discharge, BATFET and charge LED;
+ * muse_pmu_init() the battery reading and the key interrupts):
  *  - 0x23: a DCDC dipping under 85% (inrush on a weak USB supply) makes the
  *    AXP2101 power itself off until the key is pressed; let the ESP32 brown
  *    out and restart instead.
@@ -253,8 +255,8 @@ static esp_err_t init(void)
                         "touch init");
 #if CONFIG_BSP_PMU_AXP2101
     ESP_RETURN_ON_ERROR(pmu_identity_check(), TAG, "wrong PMU for this firmware");
-    /* The key's interrupt latches, the battery reading and the hold-off: the
-     * helper the CoreS3 uses. Its key events are polled, no pin is read. */
+    /* The key's interrupt latches and the battery reading: the helper the
+     * CoreS3 uses. Its key events are polled, no pin is read. */
     ESP_RETURN_ON_ERROR(muse_pmu_init(bsp_i2c_get_handle(), true), TAG, "pmu init");
     pmu_setup_axp2101();
 #else
@@ -548,7 +550,7 @@ static int spk_write(const audio_codec_data_if_t *h, uint8_t *data, int size)
 
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
-    /* Power the amp: AXP192 GPIO2, through the BSP's rail setup. I2S channels
+    /* Power the amp (the AXP192's GPIO2, the AXP2101's ALDO3) through the BSP. I2S channels
      * are created lazily by use_mic()/use_speaker(), one direction at a time. */
     ESP_RETURN_ON_ERROR(bsp_feature_enable(BSP_FEATURE_SPEAKER, true), TAG, "speaker rail");
 
@@ -685,32 +687,23 @@ static void safe_display_off(void)
     if (bsp_i2c_init() != ESP_OK) {
         return;
     }
+    if (!s_axp) {
+        const i2c_device_config_t axp_cfg = {
+            .device_address = AXP_ADDR,
+            .scl_speed_hz = 400000,
+        };
+        if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &axp_cfg, &s_axp) != ESP_OK) {
+            return;
+        }
+    }
 #if CONFIG_BSP_PMU_AXP2101
     /* SAFE mode runs this before init(), so a v1.0 given this firmware gets here too: check the chip first and
      * write nothing to the wrong one. */
-    if (!s_axp) {
-        const i2c_device_config_t axp_cfg = {
-            .device_address = AXP_ADDR,
-            .scl_speed_hz = 400000,
-        };
-        if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &axp_cfg, &s_axp) != ESP_OK) {
-            return;
-        }
-    }
     if (pmu_identity_check() != ESP_OK) {
         return;
     }
-    bsp_display_backlight_off();   /* the BSP's PMU handle comes with its I2C bus */
+    bsp_display_backlight_off();   /* BLDO1 off, through the PMU handle the BSP opens with its I2C bus */
 #else
-    if (!s_axp) {
-        const i2c_device_config_t axp_cfg = {
-            .device_address = AXP_ADDR,
-            .scl_speed_hz = 400000,
-        };
-        if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &axp_cfg, &s_axp) != ESP_OK) {
-            return;
-        }
-    }
     axp_write_masked(0x12, 0x02, 0x00);   /* DCDC3, the backlight rail, off (LCD logic is LDO2) */
 #endif
 }

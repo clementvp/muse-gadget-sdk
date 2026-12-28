@@ -736,7 +736,8 @@ flashing it.
 The 2.0" touch LCD shows the avatar UI: hold the middle bottom touch zone (M5's BtnB) to talk, navigate
 the rest on screen. Holding PWR would cut the power in hardware past about
 4 s, so the side power button is aux instead: tap to sleep or wake, and
-hold for a clean shutdown on the PMU long-press event. Pairing presses are
+hold for a clean shutdown (the v1.0 at the PMU's long-press event, the v1.1
+after 1.5 s, with a "Hold to power off" warning first). Pairing presses are
 confirmed by tapping the touch zone.
 Settings, battery telemetry, images and the home-network tunnel all work.
 Menu power-off shuts down through the PMU, and PWR turns the board back on.
@@ -762,8 +763,8 @@ time:
 tools/flash_backup.py core2 --chip esp32 -p PORT -b 230400 0 0x1000000
 ```
 
-(`core2-v11` for a v1.1.) To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/core2-MAC.bin`, using the same
-chip, port and baud.
+(`core2-v11` for a v1.1.) To go back, write the backup with `write-flash 0 ~/.local/share/muse-gadgets/backups/core2-MAC.bin`
+(`core2-v11-MAC.bin` for a v1.1), using the same chip, port and baud.
 
 ## Guition JC3248W535
 

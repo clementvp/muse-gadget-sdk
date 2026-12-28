@@ -429,9 +429,6 @@ jobs:
           - board: muse-m5stack-core2
             target: esp32
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2"
-          - board: muse-m5stack-core2-v11
-            target: esp32
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2-v11"
           - board: muse-fnk0104b
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-fnk0104b"
@@ -540,6 +537,9 @@ jobs:
           - board: esp32-s3-n16r8-inmp441
             target: esp32s3
             overlays: ";devices/sdkconfig.esp32-s3-n16r8-inmp441"
+          - board: muse-m5stack-core2-v11
+            target: esp32
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2-v11"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)
